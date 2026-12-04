@@ -37,6 +37,10 @@ type Daemon struct {
 	hostID string
 	// learned is recent peak memory per job, for jobs no rule sizes.
 	learned *learn.Costs
+	// runDoneAt is when a run was first seen finished while one of our
+	// runners still worked on it; stallAt is the last stalled-queue warning.
+	runDoneAt map[int64]time.Time
+	stallAt   time.Time
 
 	sets     []*gh.ScaleSets // one per lane index: a ScaleSets keeps one set per key
 	rest     githubAPI

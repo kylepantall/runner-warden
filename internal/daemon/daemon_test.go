@@ -364,3 +364,54 @@ func TestAutoCacheMountsAndEnv(t *testing.T) {
 		t.Fatal("Linux only")
 	}
 }
+
+// A runner still working on a run GitHub has finished (cancelled) is killed
+// once the grace has passed, not left to the 30-minute idle check.
+func TestRunnerOnFinishedRunIsKilledAfterGrace(t *testing.T) {
+	b := &fakeBackend{alive: true}
+	api := &fakeAPI{run: gh.Run{Status: "in_progress"}}
+	d := testDaemon(t, b, api)
+	lane := scheduler.LaneKey{ScaleSetKey: core.ScaleSetKey{Target: core.Target{Owner: "acme"}, OS: core.Linux}, Lane: 1}
+	job := &core.Job{JobID: "j1", RunID: 9, Owner: "acme", Repo: "app", Name: "build", RunnerName: rGood}
+	d.sched.Restore([]scheduler.RestoredRunner{{Name: rGood, Lane: lane, Created: time.Now(), Job: job, Started: true}})
+	d.runners[rGood] = &runnerRec{name: rGood, lane: lane, runID: 9, owner: "acme", repo: "app", jobAt: time.Now()}
+	ctx := context.Background()
+
+	d.dropFinishedRuns(ctx)
+	if len(b.stopped) != 0 || len(d.runDoneAt) != 0 {
+		t.Fatal("a running run must be left alone")
+	}
+	api.run.Status = "completed"
+	d.dropFinishedRuns(ctx)
+	if len(b.stopped) != 0 {
+		t.Fatal("killed before the grace")
+	}
+	d.runDoneAt[9] = time.Now().Add(-finishedRunGrace)
+	d.dropFinishedRuns(ctx)
+	if len(b.stopped) != 1 || !d.runners[rGood].killed {
+		t.Fatalf("runner on a finished run not killed: stopped=%v", b.stopped)
+	}
+	if api.cancelled+api.forced != 0 {
+		t.Fatal("the run must not be touched")
+	}
+}
+
+func TestWarnStallOnlyPastStallAfterAndRateLimited(t *testing.T) {
+	d := testDaemon(t, &fakeBackend{}, &fakeAPI{})
+	now := time.Now()
+	snap := func(age time.Duration) scheduler.Status {
+		return scheduler.Status{Lanes: []scheduler.LaneStatus{{Jobs: []scheduler.JobStatus{{State: scheduler.StateHeld, Age: age}}}}}
+	}
+	d.warnStall(snap(stallAfter-time.Minute), now)
+	if !d.stallAt.IsZero() {
+		t.Fatal("warned before stallAfter")
+	}
+	d.warnStall(snap(stallAfter+time.Minute), now)
+	if !d.stallAt.Equal(now) {
+		t.Fatal("no warning for a stalled queue")
+	}
+	d.warnStall(snap(stallAfter+time.Minute), now.Add(time.Minute))
+	if !d.stallAt.Equal(now) {
+		t.Fatal("warned again inside stallEvery")
+	}
+}

@@ -55,6 +55,9 @@ machine = "pc-wsl"               # optional: only on this machine (any host or v
 idle = "30m"                     # no CPU, IO or job output
 max_duration = "6h"
 rerun_on_runner_loss = true
+# Also, always on: a runner still working on a run GitHub has finished
+# (usually cancelled) is killed 3 minutes later, and a job held over 15
+# minutes logs "queue stalled" with the job the queue waits behind.
 
 [stale]
 cancel_closed_prs = true
