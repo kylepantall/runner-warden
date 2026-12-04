@@ -71,3 +71,15 @@ func TestCPUBudgetResolution(t *testing.T) {
 		t.Fatalf("auto without topology: %d", got)
 	}
 }
+
+func TestOvercommit(t *testing.T) {
+	for _, c := range []struct {
+		budget int64
+		factor float64
+		want   int64
+	}{{14000, 1.5, 21000}, {14000, 1, 14000}, {14000, 0, 14000}, {0, 2, 0}} {
+		if got := Overcommit(c.budget, c.factor); got != c.want {
+			t.Fatalf("Overcommit(%d, %v) = %d, want %d", c.budget, c.factor, got, c.want)
+		}
+	}
+}

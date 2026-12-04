@@ -250,7 +250,7 @@ func New(o Options) (*Daemon, error) {
 	} else {
 		o.Log.Warn("cpu topology unavailable; pinning disabled", "error", err.Error())
 	}
-	so.CPUBudget = admission.CPUBudget(c.Limits.CPUBudget, so.Cores, so.ReservedCPUs)
+	so.CPUBudget = admission.Overcommit(admission.CPUBudget(c.Limits.CPUBudget, so.Cores, so.ReservedCPUs), c.Limits.CPUOvercommit)
 	d.sched = scheduler.New(so)
 	uid := c.Linux.RunnerUID
 	if uid <= 0 {
