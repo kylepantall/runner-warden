@@ -103,6 +103,7 @@ type Usage struct {
 	LogBytes   int64 // runner diagnostic log size, for hang detection
 	OOMKills   int
 	Alive      bool
+	Detail     string // why the backend judged the runner alive or not, for logs
 	SampledAt  time.Time
 }
 

@@ -82,6 +82,10 @@ func (d *Daemon) reservePersistent(ctx context.Context) {
 // reaps it itself (the scheduler normally does, on the job's Completed event).
 const reapAfter = 5 * time.Minute
 
+// preJobDeadSamples is how many consecutive "not alive" samples reap a runner
+// that has not taken its job yet.
+const preJobDeadSamples = 2
+
 func (d *Daemon) check(ctx context.Context, rr *runnerRec) {
 	b := d.backends[rr.lane.OS]
 	if b == nil {
@@ -105,9 +109,23 @@ func (d *Daemon) check(ctx context.Context, rr *runnerRec) {
 	now := time.Now()
 	if !u.Alive {
 		d.mu.Lock()
+		waiting := rr.jobAt.IsZero()
+		if waiting && rr.notAlive < preJobDeadSamples-1 {
+			// A runner still waiting for its job is reaped (and its job's
+			// slot freed for a new runner) only after a second sample agrees:
+			// one bad sample right after a start (a Windows task not yet
+			// running, a slow guest) would otherwise throw away a good runner.
+			rr.notAlive++
+			d.mu.Unlock()
+			d.log.Info("runner not alive before its job; checking again", "runner", rr.name, "detail", u.Detail, "age", now.Sub(rr.started).Round(time.Second).String())
+			return
+		}
 		rr.killed, rr.goneAt = true, now
 		runID := rr.runID
 		d.mu.Unlock()
+		if waiting {
+			d.log.Warn("runner gone before its job", "runner", rr.name, "detail", u.Detail, "age", now.Sub(rr.started).Round(time.Second).String())
+		}
 		if u.OOMKills > 0 {
 			d.log.Warn("runner exited after oom kill", "runner", rr.name, "oom_kills", u.OOMKills, "run_id", runID)
 		}
@@ -115,6 +133,7 @@ func (d *Daemon) check(ctx context.Context, rr *runnerRec) {
 		return
 	}
 	d.mu.Lock()
+	rr.notAlive = 0
 	rr.peak = max(rr.peak, u.MemPeak)
 	if u.CPUSeconds-rr.lastCPU > 0.15*monitorEvery.Seconds() || u.LogBytes != rr.lastLog || u.IOBytes != rr.lastIO {
 		rr.activeAt = now
