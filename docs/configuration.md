@@ -107,6 +107,9 @@ address = "mac.example.ts.net"
 ssh_user = "me"                  # owns the tart VM; key: macos.ssh_key_file (default windows.ssh_key_file)
 vm = "runner-xcode"              # a running tart VM with the guest agent
 targets = ["my-org"]             # add "macos" to the target's os list too
+# The VM persists between jobs. When its disk has under 20 GiB free, each job
+# start first clears Xcode DerivedData/Archives, simulator caches and the
+# Homebrew, SwiftPM and CocoaPods caches; the tool cache (_tool) is kept.
 
 [[windows.package]]              # kept installed on every Windows VM and host (winget)
 id = "Microsoft.VisualStudio.2022.BuildTools"

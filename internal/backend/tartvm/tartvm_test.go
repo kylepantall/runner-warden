@@ -4,6 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -104,5 +107,43 @@ func TestStartRunsLaunchdJobWithJITOnStdin(t *testing.T) {
 	u, err := h.Stats(ctx, hd)
 	if err != nil || !u.Alive || u.CPUSeconds != 42 || u.MemCurrent != 1024 || u.LogBytes != 3*1024 {
 		t.Fatalf("%+v %v", u, err)
+	}
+}
+
+// pruneScript runs for real under sh, with df faked: it clears the caches only
+// when the guest is short of disk, and never the tool cache.
+func TestPruneScriptClearsCachesOnlyWhenLow(t *testing.T) {
+	for _, c := range []struct {
+		availKB string
+		pruned  bool
+	}{{"1048576", true}, {"52428800", false}} {
+		home, bin := t.TempDir(), t.TempDir()
+		dd := filepath.Join(home, "Library/Developer/Xcode/DerivedData/App-abc")
+		tool := filepath.Join(home, "rw/main/_tool/node")
+		for _, d := range []string{dd, tool} {
+			if err := os.MkdirAll(d, 0o750); err != nil {
+				t.Fatal(err)
+			}
+		}
+		df := "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available'\necho \"/dev/disk2s5 1 1 " + c.availKB + "\"\n"
+		if err := os.WriteFile(filepath.Join(bin, "df"), []byte(df), 0o700); err != nil { //nolint:gosec // the fake df must be executable
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/bin/sh", "-c", "set -u\n"+strings.Replace(pruneScript, "PRUNE_KB", strconv.Itoa(pruneBelowKB), 1))
+		cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		_, ddErr := os.Stat(dd)
+		if gone := os.IsNotExist(ddErr); gone != c.pruned {
+			t.Fatalf("avail=%s: DerivedData removed=%v, want %v (%s)", c.availKB, gone, c.pruned, out)
+		}
+		if strings.Contains(string(out), "pruned guest caches") != c.pruned {
+			t.Fatalf("avail=%s: output %q", c.availKB, out)
+		}
+		if _, err := os.Stat(tool); err != nil {
+			t.Fatal("tool cache must stay")
+		}
 	}
 }

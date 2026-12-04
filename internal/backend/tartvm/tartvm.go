@@ -90,6 +90,24 @@ func (h *Host) dir(runner string) string {
 	return base + h.cfg.Instance + `/runners/` + runner + `"`
 }
 
+// pruneBelowKB is the guest's free space under which Start clears
+// rebuildable caches first: a persistent VM keeps every job's DerivedData and
+// package caches until its disk fills and checkouts fail.
+const pruneBelowKB = 20 << 20
+
+// pruneScript clears rebuildable caches in the guest when it is short of disk.
+// The tool cache stays: it holds the SDKs setup-* actions would download again.
+const pruneScript = `avail=$(df -k /System/Volumes/Data 2>/dev/null | awk 'NR==2{print $4}')
+if [ -n "$avail" ] && [ "$avail" -lt ` + "PRUNE_KB" + ` ]; then
+  H=$(eval echo ~)
+  rm -rf "$H/Library/Developer/Xcode/DerivedData/"* "$H/Library/Developer/Xcode/Archives/"* \
+    "$H/Library/Developer/CoreSimulator/Caches/"* "$H/Library/Caches/Homebrew/"* \
+    "$H/Library/Caches/org.swift.swiftpm/"* "$H/Library/Caches/CocoaPods/"* 2>/dev/null || true
+  xcrun simctl delete unavailable >/dev/null 2>&1 || true
+  echo "pruned guest caches: $avail KiB free before, $(df -k /System/Volumes/Data | awk 'NR==2{print $4}') KiB after"
+fi
+`
+
 // tools is the tool cache shared by every job (setup-* actions, kept SDKs):
 // the runner dir, and its default _work/_tool, go after each job.
 func (h *Host) tools() string { return base + h.cfg.Instance + `/_tool"` }
@@ -236,7 +254,7 @@ func (h *Host) Start(ctx context.Context, spec core.RunnerSpec) (core.Handle, er
 		return core.Handle{}, fmt.Errorf("mac host %s is down", h.cfg.Name)
 	}
 	esc := strings.ReplaceAll(runCmd, "$", `\$`) // the heredoc expands only $D
-	script := `set -e
+	script := strings.Replace(pruneScript, "PRUNE_KB", strconv.Itoa(pruneBelowKB), 1) + `set -e
 D=` + h.dir(spec.Name) + `
 TOOLS=` + h.tools() + `
 mkdir -p "$(dirname "$D")" "$TOOLS" && rm -rf "$D"
@@ -259,9 +277,13 @@ cat > "$D/job.plist" <<PLIST
 </dict></plist>
 PLIST
 launchctl bootstrap ` + h.domain() + ` "$D/job.plist"`
-	if _, err := h.guest(ctx, script); err != nil {
+	out, err := h.guest(ctx, script)
+	if err != nil {
 		_ = h.Cleanup(context.WithoutCancel(ctx), spec.Name)
 		return core.Handle{}, err
+	}
+	if strings.Contains(out, "pruned guest caches") {
+		h.log.Info("mac guest was low on disk", "host", h.cfg.Name, "detail", strings.TrimSpace(out))
 	}
 	return core.Handle{RunnerName: spec.Name, BackendID: spec.Name, StartedAt: h.cfg.Now()}, nil
 }
