@@ -120,7 +120,7 @@ func TestJobHistory(t *testing.T) {
 	s, _ := open(t)
 	base := time.Unix(1000, 0)
 	for i := 0; i < 5; i++ {
-		err := s.AddJob(JobRecord{Owner: "o", Repo: "r", Workflow: "ci.yml", Job: "b", Cost: int64(i), PeakMem: 10 * int64(i), PeakCPU: 100 * int64(i),
+		err := s.AddJob(JobRecord{Owner: "o", Repo: "r", Workflow: "ci.yml", Job: "b", Cost: int64(i), PeakMem: 10 * int64(i), PeakCPU: 900 * int64(i), AvgCPU: 100 * int64(i),
 			Duration: time.Duration(i) * time.Second, Result: "succeeded", Finished: base.Add(time.Duration(i) * time.Minute)})
 		if err != nil {
 			t.Fatal(err)
@@ -143,7 +143,7 @@ func TestJobHistory(t *testing.T) {
 		t.Fatalf("%v %v", peaks, err)
 	}
 	var cpu []int64
-	if err := s.JobCPUPeaks(func(_, _, _, _ string, peak int64) { cpu = append(cpu, peak) }); err != nil ||
+	if err := s.JobAvgCPU(func(_, _, _, _ string, peak int64) { cpu = append(cpu, peak) }); err != nil ||
 		len(cpu) != 4 || cpu[0] != 400 || cpu[3] != 100 {
 		t.Fatalf("cpu peaks %v %v", cpu, err)
 	}

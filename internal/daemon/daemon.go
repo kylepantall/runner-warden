@@ -110,6 +110,8 @@ type runnerRec struct {
 	cache    string // automatic-cache scope ("" for none), on vm's machine
 	peak     int64  // highest memory seen, for cost learning
 	peakCPU  int64  // highest CPU rate seen between samples (millicpus)
+	firstCPU float64
+	firstAt  time.Time // first CPU sample, for the average
 	lastCPU  float64
 	lastAt   time.Time // when lastCPU was sampled
 	lastLog  int64
@@ -184,8 +186,8 @@ func New(o Options) (*Daemon, error) {
 	}); err != nil {
 		o.Log.Warn("job history unavailable; costs start unlearned", "error", err.Error())
 	}
-	if err := st.JobCPUPeaks(func(owner, repo, workflow, job string, peak int64) {
-		d.learned.OlderCPU(learn.Key(owner, repo, workflow, job), peak)
+	if err := st.JobAvgCPU(func(owner, repo, workflow, job string, cpu int64) {
+		d.learned.OlderCPU(learn.Key(owner, repo, workflow, job), cpu)
 	}); err != nil {
 		o.Log.Warn("job CPU history unavailable; CPU costs start unlearned", "error", err.Error())
 	}
@@ -213,8 +215,12 @@ func New(o Options) (*Daemon, error) {
 	so.Capacity = d
 	so.Log = o.Log
 	so.Observer = d
+	overhead := so.RunnerOverhead
 	so.LearnedMem = func(owner, repo, workflow, job string) (int64, bool) {
-		return d.learned.Mem(learn.Key(owner, repo, workflow, job))
+		mem, ok := d.learned.Mem(learn.Key(owner, repo, workflow, job))
+		// A measured peak includes the runner, which the scheduler adds again
+		// as runner_overhead.
+		return max(mem-overhead, learn.Floor), ok
 	}
 	so.LearnedCPU = func(owner, repo, workflow, job string) (int64, bool) {
 		return d.learned.CPU(learn.Key(owner, repo, workflow, job))
@@ -631,11 +637,11 @@ func (d *Daemon) JobFinished(r scheduler.JobResult) {
 		dur = r.Finished.Sub(r.Started)
 	}
 	peak := d.runnerPeak(r.Runner)
-	peakCPU := d.runnerPeakCPU(r.Runner)
+	peakCPU, avgCPU := d.runnerCPU(r.Runner)
 	workflow := admission.WorkflowFile(r.Job.WorkflowRef)
 	if err := d.store.AddJob(store.JobRecord{
 		Owner: r.Job.Owner, Repo: r.Job.Repo, Workflow: workflow, Job: r.Job.Name,
-		Cost: r.Cost, PeakMem: peak, PeakCPU: peakCPU, Duration: dur, Result: r.Result, Finished: r.Finished,
+		Cost: r.Cost, PeakMem: peak, PeakCPU: peakCPU, AvgCPU: avgCPU, Duration: dur, Result: r.Result, Finished: r.Finished,
 	}); err != nil {
 		d.log.Warn("record job failed", "error", err.Error())
 	}
@@ -644,9 +650,9 @@ func (d *Daemon) JobFinished(r scheduler.JobResult) {
 	if r.Result != "canceled" {
 		key := learn.Key(r.Job.Owner, r.Job.Repo, workflow, r.Job.Name)
 		d.learned.Add(key, peak)
-		d.learned.AddCPU(key, peakCPU)
+		d.learned.AddCPU(key, avgCPU)
 	}
-	d.log.Info("job finished", "owner", r.Job.Owner, "repo", r.Job.Repo, "job", r.Job.Name, "run_id", r.Job.RunID, "result", r.Result, "runner", r.Runner, "duration", dur.String(), "peak_mem", peak, "peak_cpu", peakCPU, "cost", r.Cost)
+	d.log.Info("job finished", "owner", r.Job.Owner, "repo", r.Job.Repo, "job", r.Job.Name, "run_id", r.Job.RunID, "result", r.Result, "runner", r.Runner, "duration", dur.String(), "peak_mem", peak, "peak_cpu", peakCPU, "avg_cpu", avgCPU, "cost", r.Cost)
 }
 
 // runnerPeak is the highest memory a runner used: what the monitor saw, or a
@@ -674,17 +680,17 @@ func (d *Daemon) runnerPeak(name string) int64 {
 	return peak
 }
 
-// runnerPeakCPU is the highest CPU (millicpus) a runner on this host used
-// between two samples; 0 when unknown or remote, where only whole-machine
-// readings exist and nothing is reserved here.
-func (d *Daemon) runnerPeakCPU(name string) int64 {
+// runnerCPU is the highest CPU (millicpus) a runner on this host used between
+// two samples and its average over all samples; 0 when unknown or remote,
+// where only whole-machine readings exist and nothing is reserved here.
+func (d *Daemon) runnerCPU(name string) (peak, avg int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	rr := d.runners[name]
 	if rr == nil || rr.vm != "" || rr.lane.OS != core.Linux {
-		return 0
+		return 0, 0
 	}
-	return rr.peakCPU
+	return rr.peakCPU, cpuRate(rr.lastCPU-rr.firstCPU, rr.lastAt.Sub(rr.firstAt).Seconds())
 }
 
 // restore adopts runners that survived a restart and removes the rest. Any

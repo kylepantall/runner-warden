@@ -122,6 +122,9 @@ func (d *Daemon) check(ctx context.Context, rr *runnerRec) {
 	if dt := now.Sub(rr.lastAt).Seconds(); !rr.lastAt.IsZero() && dt > 0 {
 		rr.peakCPU = max(rr.peakCPU, cpuRate(u.CPUSeconds-rr.lastCPU, dt))
 	}
+	if rr.firstAt.IsZero() {
+		rr.firstCPU, rr.firstAt = u.CPUSeconds, now
+	}
 	rr.lastCPU, rr.lastLog, rr.lastIO, rr.lastAt = u.CPUSeconds, u.LogBytes, u.IOBytes, now
 	jobAt, activeAt := rr.jobAt, rr.activeAt
 	d.mu.Unlock()
