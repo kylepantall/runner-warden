@@ -287,6 +287,13 @@ func (d *Daemon) staleCheck(ctx context.Context) {
 const (
 	finishedRunsEvery = 2 * time.Minute
 	finishedRunsAfter = 2 * time.Minute // younger waiting jobs are normal
+	// finishedRunGrace is how long a runner may keep working on a run GitHub
+	// has finished (cancelled, usually) before it is killed.
+	finishedRunGrace = 3 * time.Minute
+	// stallAfter is how long a held job waits before the queue counts as
+	// stalled; stallEvery spaces the warnings.
+	stallAfter = 15 * time.Minute
+	stallEvery = 10 * time.Minute
 )
 
 // finishedRunsLoop drops waiting jobs whose workflow run has already
@@ -309,28 +316,110 @@ func (d *Daemon) dropFinishedRuns(ctx context.Context) {
 		owner, repo string
 		id          int64
 	}
-	runs := map[run]bool{}
-	for _, l := range d.sched.Snapshot().Lanes {
+	snap := d.sched.Snapshot()
+	waiting := map[run]bool{}
+	busy := map[run][]string{} // runners still working on the run
+	for _, l := range snap.Lanes {
 		for _, j := range l.Jobs {
-			switch j.State {
-			case scheduler.StateHeld, scheduler.StateStarting, scheduler.StateUnbound:
-			default:
+			if j.RunID == 0 || j.Phantom {
 				continue
 			}
-			if j.RunID != 0 && !j.Phantom && j.Age >= finishedRunsAfter {
-				runs[run{j.Owner, j.Repo, j.RunID}] = true
+			r := run{j.Owner, j.Repo, j.RunID}
+			switch j.State {
+			case scheduler.StateHeld, scheduler.StateStarting, scheduler.StateUnbound:
+				if j.Age >= finishedRunsAfter {
+					waiting[r] = true
+				}
+			case scheduler.StateStarted, scheduler.StateParked, scheduler.StateRunning:
+				if j.Runner != "" {
+					busy[r] = append(busy[r], j.Runner)
+				}
 			}
 		}
 	}
-	for r := range runs {
+	finished := func(r run) bool {
 		info, err := d.rest.GetRun(ctx, r.owner, r.repo, r.id)
-		if err != nil || info.Status != "completed" {
+		return err == nil && info.Status == "completed"
+	}
+	for r := range waiting {
+		if !finished(r) {
 			continue
 		}
 		if n := d.sched.DropRun(r.owner, r.repo, r.id); n > 0 {
 			d.log.Info("dropped jobs of a finished run", "owner", r.owner, "repo", r.repo, "run_id", r.id, "jobs", n)
 		}
 	}
+	now := time.Now()
+	seen := map[int64]bool{}
+	for r, names := range busy {
+		if !finished(r) {
+			continue
+		}
+		seen[r.id] = true
+		d.mu.Lock()
+		if d.runDoneAt == nil {
+			d.runDoneAt = map[int64]time.Time{}
+		}
+		at, ok := d.runDoneAt[r.id]
+		if !ok {
+			d.runDoneAt[r.id] = now
+		}
+		var kill []*runnerRec
+		if ok && now.Sub(at) >= finishedRunGrace {
+			for _, n := range names {
+				if rr := d.runners[n]; rr != nil && !rr.killed {
+					kill = append(kill, rr)
+				}
+			}
+		}
+		d.mu.Unlock()
+		for _, rr := range kill {
+			d.killHung(ctx, rr, "run_finished")
+		}
+	}
+	d.mu.Lock()
+	for id := range d.runDoneAt {
+		if !seen[id] {
+			delete(d.runDoneAt, id)
+		}
+	}
+	d.mu.Unlock()
+	d.warnStall(snap, now)
+}
+
+// warnStall logs, at most every stallEvery, when a job has been held past
+// stallAfter: the oldest held job is usually what the queue waits behind.
+func (d *Daemon) warnStall(snap scheduler.Status, now time.Time) {
+	var oldest *scheduler.JobStatus
+	held := 0
+	for _, l := range snap.Lanes {
+		for i, j := range l.Jobs {
+			if j.State != scheduler.StateHeld && j.State != scheduler.StateParked {
+				continue
+			}
+			held++
+			if oldest == nil || j.Age > oldest.Age {
+				oldest = &l.Jobs[i]
+			}
+		}
+	}
+	if oldest == nil || oldest.Age < stallAfter {
+		return
+	}
+	d.mu.Lock()
+	quiet := now.Sub(d.stallAt) < stallEvery
+	if !quiet {
+		d.stallAt = now
+	}
+	d.mu.Unlock()
+	if quiet {
+		return
+	}
+	u := snap.Ledger
+	d.log.Warn("queue stalled", "waiting", held, "oldest", oldest.Owner+"/"+oldest.Repo+"/"+oldest.Workflow+"/"+oldest.Name,
+		"oldest_state", string(oldest.State), "oldest_age", oldest.Age.Round(time.Second).String(),
+		"oldest_mem", oldest.Cost, "oldest_cpu", oldest.CPU, "oldest_pinned", oldest.Pinned,
+		"mem_free", u.Free, "cpu_free", u.CPUBudget-u.CPUReserved, "cores_free", u.TotalCores-u.PinnedCores)
 }
 
 func (d *Daemon) windowsIdleLoop(ctx context.Context) error {
