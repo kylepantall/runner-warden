@@ -109,6 +109,10 @@ type Limits struct {
 	// every logical CPU outside reserved_cores, negative = CPU unchecked.
 	CPUBudget      float64 `toml:"cpu_budget"`
 	DefaultJobCPUs float64 `toml:"default_job_cpus"` // CPU cost when no rule sets one
+	// CPUOvercommit lets jobs reserve this many times cpu_budget between
+	// them: reservations are worst cases, and jobs rarely use all their CPUs
+	// at once. 1 (the default) admits strictly; memory is never overcommitted.
+	CPUOvercommit float64 `toml:"cpu_overcommit"`
 }
 
 // Linux configures the Docker backend.
@@ -537,6 +541,9 @@ func (c *Config) ApplyDefaults() {
 	if c.Limits.DefaultJobCPUs == 0 {
 		c.Limits.DefaultJobCPUs = 2
 	}
+	if c.Limits.CPUOvercommit == 0 {
+		c.Limits.CPUOvercommit = 1
+	}
 
 	def(&c.Linux.Image, "ghcr.io/kylepantall/runner-warden-runner:latest")
 	def(&c.Linux.DockerSocket, "/var/run/docker.sock")
@@ -809,6 +816,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Limits.DefaultJobCPUs < 0 {
 		add("limits.default_job_cpus must not be negative")
+	}
+	if c.Limits.CPUOvercommit < 1 || c.Limits.CPUOvercommit > 4 {
+		add("limits.cpu_overcommit must be between 1 and 4")
 	}
 	seen := map[string]bool{}
 	for i, t := range c.Targets {

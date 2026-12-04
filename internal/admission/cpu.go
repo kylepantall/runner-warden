@@ -1,6 +1,9 @@
 package admission
 
-import "runtime"
+import (
+	"math"
+	"runtime"
+)
 
 // CPUBudget resolves the configured shared CPU budget to millicpus: a
 // positive value is used as is, 0 means every logical CPU outside reserved,
@@ -28,4 +31,13 @@ func CPUBudget(cfg float64, cores []Core, reserved []int) int64 {
 		n = runtime.NumCPU() - len(reserved)
 	}
 	return int64(max(n, 1)) * 1000
+}
+
+// Overcommit scales a CPU budget (millicpus) by factor; an unchecked budget
+// (0) stays unchecked and factors below 1 count as 1.
+func Overcommit(budget int64, factor float64) int64 {
+	if budget <= 0 || factor <= 1 {
+		return budget
+	}
+	return int64(math.Round(float64(budget) * factor))
 }

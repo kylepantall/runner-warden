@@ -50,7 +50,7 @@ func TestLoadDefaults(t *testing.T) {
 	if c.Instance != "my-ci" || c.StateDir != "/var/lib/runner-warden/my-ci" {
 		t.Fatalf("instance defaults: %+v", c)
 	}
-	if c.Limits.DefaultJobMem == 0 || c.Hang.Idle == 0 {
+	if c.Limits.DefaultJobMem == 0 || c.Hang.Idle == 0 || c.Limits.CPUOvercommit != 1 {
 		t.Fatal("limits/hang defaults missing")
 	}
 	if c.Caches[0].Mode != "shared" || c.Caches[0].ContainerPath != c.Caches[0].HostPath || c.Caches[0].UID != 1001 {
@@ -73,6 +73,8 @@ func TestValidateRejects(t *testing.T) {
 		"bad persistent glob": `prefix="my-ci"` + "\n[limits]\nmemory_budget=\"1GiB\"\n[linux]\nenabled=true\npersistent_names=[\"dev-[\"]\n",
 		"empty persistent":    `prefix="my-ci"` + "\n[limits]\nmemory_budget=\"1GiB\"\n[linux]\nenabled=true\npersistent_names=[\"\"]\n",
 		"unknown key":         `prefix="my-ci"` + "\nbogus=1\n[limits]\nmemory_budget=\"1GiB\"\n[linux]\nenabled=true\n",
+		"overcommit too high": `prefix="my-ci"` + "\n[limits]\nmemory_budget=\"1GiB\"\ncpu_overcommit=5\n[linux]\nenabled=true\n",
+		"overcommit below 1":  `prefix="my-ci"` + "\n[limits]\nmemory_budget=\"1GiB\"\ncpu_overcommit=0.5\n[linux]\nenabled=true\n",
 	}
 	for name, s := range cases {
 		if _, err := Load(write(t, s)); err == nil {
