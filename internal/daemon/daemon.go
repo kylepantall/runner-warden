@@ -20,6 +20,7 @@ import (
 	"github.com/kylepantall/runner-warden/internal/core"
 	gh "github.com/kylepantall/runner-warden/internal/github"
 	"github.com/kylepantall/runner-warden/internal/hookapi"
+	"github.com/kylepantall/runner-warden/internal/learn"
 	"github.com/kylepantall/runner-warden/internal/naming"
 	"github.com/kylepantall/runner-warden/internal/scheduler"
 	"github.com/kylepantall/runner-warden/internal/store"
@@ -34,6 +35,8 @@ type Daemon struct {
 	log    *slog.Logger
 	store  *store.Store
 	hostID string
+	// learned is recent peak memory per job, for jobs no rule sizes.
+	learned *learn.Costs
 
 	sets     []*gh.ScaleSets // one per lane index: a ScaleSets keeps one set per key
 	rest     githubAPI
@@ -105,6 +108,7 @@ type runnerRec struct {
 	started  time.Time
 	vm       string
 	cache    string // automatic-cache scope ("" for none), on vm's machine
+	peak     int64  // highest memory seen, for cost learning
 	lastCPU  float64
 	lastLog  int64
 	lastIO   int64
@@ -171,6 +175,12 @@ func New(o Options) (*Daemon, error) {
 		runners:   map[string]*runnerRec{},
 		starting:  map[string]bool{},
 		events:    map[int64]eventRec{},
+		learned:   learn.New(),
+	}
+	if err := st.JobPeaks(func(owner, repo, workflow, job string, peak int64) {
+		d.learned.Older(learn.Key(owner, repo, workflow, job), peak)
+	}); err != nil {
+		o.Log.Warn("job history unavailable; costs start unlearned", "error", err.Error())
 	}
 	d.backends, d.win, err = o.MakeBackends(meta.HostID)
 	if err != nil {
@@ -196,6 +206,9 @@ func New(o Options) (*Daemon, error) {
 	so.Capacity = d
 	so.Log = o.Log
 	so.Observer = d
+	so.LearnedMem = func(owner, repo, workflow, job string) (int64, bool) {
+		return d.learned.Mem(learn.Key(owner, repo, workflow, job))
+	}
 	if d.win != nil {
 		so.VMs = d.win
 		so.VMCost = func(l scheduler.LaneKey) (int64, bool) {
@@ -607,13 +620,45 @@ func (d *Daemon) JobFinished(r scheduler.JobResult) {
 	if !r.Started.IsZero() {
 		dur = r.Finished.Sub(r.Started)
 	}
+	peak := d.runnerPeak(r.Runner)
+	workflow := admission.WorkflowFile(r.Job.WorkflowRef)
 	if err := d.store.AddJob(store.JobRecord{
-		Owner: r.Job.Owner, Repo: r.Job.Repo, Workflow: admission.WorkflowFile(r.Job.WorkflowRef), Job: r.Job.Name,
-		Cost: r.Cost, Duration: dur, Result: r.Result, Finished: r.Finished,
+		Owner: r.Job.Owner, Repo: r.Job.Repo, Workflow: workflow, Job: r.Job.Name,
+		Cost: r.Cost, PeakMem: peak, Duration: dur, Result: r.Result, Finished: r.Finished,
 	}); err != nil {
 		d.log.Warn("record job failed", "error", err.Error())
 	}
-	d.log.Info("job finished", "owner", r.Job.Owner, "repo", r.Job.Repo, "job", r.Job.Name, "run_id", r.Job.RunID, "result", r.Result, "runner", r.Runner, "duration", dur.String())
+	// A cancelled run may have stopped before its heavy part, so it would
+	// teach too low a cost.
+	if r.Result != "canceled" {
+		d.learned.Add(learn.Key(r.Job.Owner, r.Job.Repo, workflow, r.Job.Name), peak)
+	}
+	d.log.Info("job finished", "owner", r.Job.Owner, "repo", r.Job.Repo, "job", r.Job.Name, "run_id", r.Job.RunID, "result", r.Result, "runner", r.Runner, "duration", dur.String(), "peak_mem", peak, "cost", r.Cost)
+}
+
+// runnerPeak is the highest memory a runner used: what the monitor saw, or a
+// last reading if it is still up. 0 when unknown.
+func (d *Daemon) runnerPeak(name string) int64 {
+	d.mu.Lock()
+	rr := d.runners[name]
+	var peak int64
+	var h core.Handle
+	var os core.OS
+	if rr != nil {
+		peak, h, os = rr.peak, rr.handle, rr.lane.OS
+	}
+	d.mu.Unlock()
+	if rr == nil {
+		return 0
+	}
+	if b := d.backends[os]; b != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if u, err := b.Stats(ctx, h); err == nil {
+			peak = max(peak, u.MemPeak)
+		}
+	}
+	return peak
 }
 
 // restore adopts runners that survived a restart and removes the rest. Any

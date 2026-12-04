@@ -333,6 +333,25 @@ func (s *Store) RecentJobs(owner, repo, workflow, job string, limit int) ([]JobR
 	return out, rows.Err()
 }
 
+// JobPeaks calls fn for every finished job with a measured peak, newest
+// first, for cost learning.
+func (s *Store) JobPeaks(fn func(owner, repo, workflow, job string, peak int64)) error {
+	rows, err := s.db.Query(`SELECT owner,repo,workflow,job,peak_mem FROM jobs WHERE peak_mem > 0 ORDER BY finished DESC, id DESC`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var o, r, w, j string
+		var p int64
+		if err := rows.Scan(&o, &r, &w, &j, &p); err != nil {
+			return err
+		}
+		fn(o, r, w, j, p)
+	}
+	return rows.Err()
+}
+
 // PruneJobs deletes history older than cutoff and returns the rows removed.
 func (s *Store) PruneJobs(cutoff time.Time) (int64, error) {
 	res, err := s.db.Exec(`DELETE FROM jobs WHERE finished < ?`, cutoff.UnixNano())
