@@ -343,6 +343,19 @@ func (s *Scheduler) dequeue(r *jobRec) {
 	l.queue = slices.DeleteFunc(l.queue, func(o *jobRec) bool { return o == r })
 }
 
+// pruneQueue drops queue entries the scheduler no longer tracks there: a job
+// forgotten or moved to another lane without leaving this queue would
+// otherwise sit at its head and stall the lane.
+func (s *Scheduler) pruneQueue(l *laneRec) {
+	l.queue = slices.DeleteFunc(l.queue, func(r *jobRec) bool {
+		stale := !r.inQueue || r.lane != l.key || s.jobs[r.id] != r
+		if stale {
+			s.log.warn("stale job removed from lane queue", "job", r.id, "lane", l.key.Lane)
+		}
+		return stale
+	})
+}
+
 // ---- job lookup ----------------------------------------------------------
 
 func (s *Scheduler) findJob(j core.Job) *jobRec {
@@ -557,6 +570,10 @@ func (s *Scheduler) onStarted(lk LaneKey, j core.Job) {
 	}
 	s.lane(lk).changedAt = s.now()
 	s.updateJob(rec, j)
+	// Leave the queue of the lane it was assigned to before taking this one:
+	// dequeue finds the queue by rec.lane, so a job left behind there would
+	// block that lane's head for good.
+	s.dequeue(rec)
 	rec.lane = lk
 	name := j.RunnerName
 	var rr *runnerRec
@@ -1172,6 +1189,7 @@ func (s *Scheduler) weight(group string) int {
 func (s *Scheduler) heads() []*jobRec {
 	var out []*jobRec
 	for _, l := range s.sortedLanes() {
+		s.pruneQueue(l)
 		if len(l.queue) > 0 && l.queue[0].phase == pHeld && l.queue[0].unboundAt.IsZero() {
 			out = append(out, l.queue[0])
 		}
