@@ -45,6 +45,7 @@ var migrations = []string{
 	 ALTER TABLE runners ADD COLUMN job_workflow_ref TEXT NOT NULL DEFAULT '';
 	 ALTER TABLE runners ADD COLUMN job_event TEXT NOT NULL DEFAULT '';`,
 	`ALTER TABLE jobs ADD COLUMN peak_cpu INTEGER NOT NULL DEFAULT 0;`,
+	`ALTER TABLE jobs ADD COLUMN avg_cpu INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // SchemaVersion is the newest schema this build writes.
@@ -300,6 +301,7 @@ type JobRecord struct {
 	Cost                       int64
 	PeakMem                    int64
 	PeakCPU                    int64 // millicpus
+	AvgCPU                     int64 // millicpus over the runner's life
 	Duration                   time.Duration
 	Result                     string
 	Finished                   time.Time
@@ -307,8 +309,8 @@ type JobRecord struct {
 
 // AddJob appends a finished job.
 func (s *Store) AddJob(j JobRecord) error {
-	_, err := s.db.Exec(`INSERT INTO jobs(owner,repo,workflow,job,cost,peak_mem,peak_cpu,duration_ms,result,finished) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		j.Owner, j.Repo, j.Workflow, j.Job, j.Cost, j.PeakMem, j.PeakCPU, j.Duration.Milliseconds(), j.Result, j.Finished.UnixNano())
+	_, err := s.db.Exec(`INSERT INTO jobs(owner,repo,workflow,job,cost,peak_mem,peak_cpu,avg_cpu,duration_ms,result,finished) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		j.Owner, j.Repo, j.Workflow, j.Job, j.Cost, j.PeakMem, j.PeakCPU, j.AvgCPU, j.Duration.Milliseconds(), j.Result, j.Finished.UnixNano())
 	return err
 }
 
@@ -341,13 +343,13 @@ func (s *Store) JobPeaks(fn func(owner, repo, workflow, job string, peak int64))
 	return s.peaks("peak_mem", fn)
 }
 
-// JobCPUPeaks is JobPeaks for peak CPU (millicpus).
-func (s *Store) JobCPUPeaks(fn func(owner, repo, workflow, job string, peak int64)) error {
-	return s.peaks("peak_cpu", fn)
+// JobAvgCPU is JobPeaks for average CPU (millicpus).
+func (s *Store) JobAvgCPU(fn func(owner, repo, workflow, job string, cpu int64)) error {
+	return s.peaks("avg_cpu", fn)
 }
 
 func (s *Store) peaks(col string, fn func(owner, repo, workflow, job string, peak int64)) error {
-	rows, err := s.db.Query(`SELECT owner,repo,workflow,job,` + col + ` FROM jobs WHERE ` + col + ` > 0 ORDER BY finished DESC, id DESC`) //nolint:gosec // col is one of two constants
+	rows, err := s.db.Query(`SELECT owner,repo,workflow,job,` + col + ` FROM jobs WHERE ` + col + ` > 0 ORDER BY finished DESC, id DESC`) //nolint:gosec // col is a constant
 	if err != nil {
 		return err
 	}

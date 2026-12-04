@@ -498,3 +498,20 @@ func TestDropRunForgetsWaitingJobsOnly(t *testing.T) {
 		t.Fatal("a dropped job must not come back")
 	}
 }
+
+// A parked pinned job's runner has no cores and never gains them, so as the
+// oldest waiter it must not hold back light jobs for CPU it will never take.
+func TestParkedPinnedWaiterNeedsOnlyHeldCores(t *testing.T) {
+	h := newHarness(t, func(o *Options) {
+		pinOpts(o)
+		o.CPUBudget = 8000
+	})
+	rec := &jobRec{id: "p", lane: lane("a", 1), pinned: 2, rr: &runnerRec{tok: "none", parked: true}}
+	if got := h.s.waiter(rec).CPU; got != 0 {
+		t.Fatalf("parked waiter asks for %d millicpus", got)
+	}
+	rec.rr = nil
+	if got := h.s.waiter(rec).CPU; got != 4000 {
+		t.Fatalf("held waiter should need its 2 cores' threads, got %d", got)
+	}
+}

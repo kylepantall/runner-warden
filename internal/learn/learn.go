@@ -1,5 +1,5 @@
 // Package learn turns the job history into costs: the p90 of a job's recent
-// peak memory and peak CPU, for jobs no [[cost]] rule sizes.
+// peak memory and average CPU, for jobs no [[cost]] rule sizes.
 package learn
 
 import (
@@ -46,10 +46,12 @@ func (c *Costs) Add(key string, peak int64) { c.add(false, key, peak) }
 // newest first.
 func (c *Costs) Older(key string, peak int64) { c.older(false, key, peak) }
 
-// AddCPU records one finished run's peak CPU (millicpus).
+// AddCPU records one finished run's average CPU (millicpus). CPU is
+// compressible: a burst slows neighbours down but never kills them, so the
+// average, not the peak, is what a job costs.
 func (c *Costs) AddCPU(key string, peak int64) { c.add(true, key, peak) }
 
-// OlderCPU is Older for CPU peaks.
+// OlderCPU is Older for average CPU.
 func (c *Costs) OlderCPU(key string, peak int64) { c.older(true, key, peak) }
 
 // Mem is the learned memory cost for a job: the p90 of its recent peaks plus

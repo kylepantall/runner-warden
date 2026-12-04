@@ -1147,8 +1147,14 @@ type cand struct {
 }
 
 func (s *Scheduler) waiter(r *jobRec) admission.Waiter {
+	pinned := r.pinned
+	// A parked job's runner never gains cores, so it waits only for the ones
+	// it holds; counting the rest would block other jobs on CPU it never takes.
+	if r.rr != nil && r.rr.parked {
+		pinned = s.heldCores(r.rr)
+	}
 	return admission.Waiter{
-		ID: r.id, Group: r.lane.Target.String(), Cost: r.cost, CPU: s.led.CPUNeed(r.cpu, r.pinned),
+		ID: r.id, Group: r.lane.Target.String(), Cost: r.cost, CPU: s.led.CPUNeed(r.cpu, pinned),
 		Since: r.age, Seq: r.seq,
 	}
 }
