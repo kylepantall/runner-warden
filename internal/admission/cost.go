@@ -21,13 +21,14 @@ type Rule struct {
 	Image       string
 	Local       bool   // never on a remote host
 	Machine     string // only on this machine ("local" = this host)
+	MaxConc     int    // matching jobs with a runner at once, 0 = no cap
 }
 
 // RulesFromConfig converts config [[cost]] entries, keeping their order.
 func RulesFromConfig(cs []config.Cost) []Rule {
 	out := make([]Rule, len(cs))
 	for i, c := range cs {
-		out[i] = Rule{Match: c.Match, Mem: int64(c.Mem), PinnedCores: c.PinnedCores, CPU: MilliCPU(c.CPUs), Devices: c.Devices, Image: c.Image, Local: c.Local, Machine: c.Machine}
+		out[i] = Rule{Match: c.Match, Mem: int64(c.Mem), PinnedCores: c.PinnedCores, CPU: MilliCPU(c.CPUs), Devices: c.Devices, Image: c.Image, Local: c.Local, Machine: c.Machine, MaxConc: c.MaxConcurrent}
 	}
 	return out
 }

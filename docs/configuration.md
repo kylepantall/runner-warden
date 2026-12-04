@@ -50,6 +50,7 @@ devices = ["/dev/kvm"]           # optional: host devices for matching jobs
 image = "ghcr.io/my-org/android-ci:1"  # optional: runner image for matching jobs (beats the repo file), or a [[linux.build]] name
 local = true                     # optional: never on a [[linux.host]] (devices/pinned cores imply it)
 machine = "pc-wsl"               # optional: only on this machine (any host or vm name, or "local"), waiting while it is busy
+max_concurrent = 2               # optional: at most this many matching jobs run at once (0 = no cap), so a pinned rule leaves the machine's other slots free
 
 [hang]
 idle = "30m"                     # no CPU, IO or job output

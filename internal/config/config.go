@@ -412,6 +412,10 @@ type Cost struct {
 	// it is busy: a [[linux.host]], [[macos.host]], [[windows.vm]] or
 	// [[windows.host]] name, or "local" for this host.
 	Machine string `toml:"machine"`
+	// MaxConcurrent caps how many matching jobs have a runner at once, on
+	// every machine together; 0 = no cap. Extra matching jobs wait in the
+	// queue, so a pinned rule cannot take every slot of its machine.
+	MaxConcurrent int `toml:"max_concurrent"`
 }
 
 // Target is an org or repo that runners serve.
@@ -812,6 +816,9 @@ func (c *Config) Validate() error {
 		}
 		if co.CPUs < 0 {
 			add("cost[%d]: cpus must not be negative", i)
+		}
+		if co.MaxConcurrent < 0 {
+			add("cost[%d]: max_concurrent must not be negative", i)
 		}
 	}
 	if c.Limits.DefaultJobCPUs < 0 {

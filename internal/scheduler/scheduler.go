@@ -35,6 +35,8 @@ type jobRec struct {
 	image     string
 	local     bool   // must run on this host (rule, devices or pinned cores)
 	machine   string // must run on this machine (rule), "" for any
+	rule      string // match of the [[cost]] rule with a max_concurrent, "" for none
+	ruleMax   int    // that rule's max_concurrent
 	age       time.Time
 	ageKey    string
 	seq       int
@@ -412,6 +414,7 @@ func setJob(r *jobRec, j core.Job) {
 func (s *Scheduler) applyRule(r *jobRec) {
 	j := r.job
 	r.cost, r.cpu, r.pinned, r.devices, r.image, r.local, r.machine = s.o.DefaultJobMem, s.o.DefaultJobCPU, 0, nil, "", false, ""
+	r.rule, r.ruleMax = "", 0
 	wf := admission.WorkflowFile(j.WorkflowRef)
 	if s.o.LearnedMem != nil && j.Name != "" {
 		if mem, ok := s.o.LearnedMem(j.Owner, j.Repo, wf, j.Name); ok && mem > 0 {
@@ -436,6 +439,9 @@ func (s *Scheduler) applyRule(r *jobRec) {
 		}
 		r.pinned = rule.PinnedCores
 		r.devices, r.image, r.local, r.machine = rule.Devices, rule.Image, rule.Local, rule.Machine
+		if rule.MaxConc > 0 {
+			r.rule, r.ruleMax = rule.Match, rule.MaxConc
+		}
 		if r.machine == "local" {
 			r.local, r.machine = true, ""
 		}
@@ -1218,7 +1224,7 @@ func (s *Scheduler) oldestWaiter() *admission.Waiter {
 	var ws []admission.Waiter
 	for _, r := range s.heads() {
 		// A job only hosts can run never waits for this host's memory.
-		if s.fitsEver(r) && !s.o.HostsOnly[r.lane.OS] && !s.pinnedRemote(r) {
+		if s.fitsEver(r) && !s.o.HostsOnly[r.lane.OS] && !s.pinnedRemote(r) && !s.ruleFull(r) {
 			ws = append(ws, s.waiter(r))
 		}
 	}
@@ -1329,7 +1335,7 @@ func (s *Scheduler) tryGrant(c cand, oldest *admission.Waiter) bool {
 		return true
 	}
 	local, target := s.canStartRunner(rec.lane.Target)
-	if !target {
+	if !target || s.ruleFull(rec) {
 		return false
 	}
 	s.seq++
@@ -1489,6 +1495,21 @@ func (s *Scheduler) reserveWithVM(rec *jobRec, tok string, req admission.Request
 	return res, key, true
 }
 
+// ruleFull reports that rec's [[cost]] rule already has max_concurrent jobs
+// with a runner, so rec waits (and holds back no one else) until one ends.
+func (s *Scheduler) ruleFull(rec *jobRec) bool {
+	if rec.ruleMax <= 0 {
+		return false
+	}
+	n := 0
+	for _, rr := range s.runners {
+		if j := rr.job; j != nil && j != rec && j.rule == rec.rule {
+			n++
+		}
+	}
+	return n >= rec.ruleMax
+}
+
 // canStartRunner reports room for a runner on this host (max_runners) and
 // for the target on any machine (its max).
 func (s *Scheduler) canStartRunner(t core.Target) (local, target bool) {
@@ -1599,7 +1620,7 @@ func (s *Scheduler) promote() {
 			)
 		})
 		for _, rec := range cs {
-			if local, _ := s.canStartRunner(rec.lane.Target); !local || s.o.HostsOnly[rec.lane.OS] || rec.machine != "" {
+			if local, _ := s.canStartRunner(rec.lane.Target); !local || s.o.HostsOnly[rec.lane.OS] || rec.machine != "" || s.ruleFull(rec) {
 				continue
 			}
 			s.seq++
