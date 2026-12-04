@@ -119,7 +119,10 @@ func (d *Daemon) check(ctx context.Context, rr *runnerRec) {
 	if u.CPUSeconds-rr.lastCPU > 0.15*monitorEvery.Seconds() || u.LogBytes != rr.lastLog || u.IOBytes != rr.lastIO {
 		rr.activeAt = now
 	}
-	rr.lastCPU, rr.lastLog, rr.lastIO = u.CPUSeconds, u.LogBytes, u.IOBytes
+	if dt := now.Sub(rr.lastAt).Seconds(); !rr.lastAt.IsZero() && dt > 0 {
+		rr.peakCPU = max(rr.peakCPU, cpuRate(u.CPUSeconds-rr.lastCPU, dt))
+	}
+	rr.lastCPU, rr.lastLog, rr.lastIO, rr.lastAt = u.CPUSeconds, u.LogBytes, u.IOBytes, now
 	jobAt, activeAt := rr.jobAt, rr.activeAt
 	d.mu.Unlock()
 	if jobAt.IsZero() {
@@ -608,4 +611,12 @@ func (d *Daemon) staleReason(ctx context.Context, owner, repo, event string, id 
 		return "branch_deleted"
 	}
 	return ""
+}
+
+// cpuRate is the CPU (millicpus) a runner used on average over secs seconds.
+func cpuRate(cpuSeconds, secs float64) int64 {
+	if cpuSeconds <= 0 || secs <= 0 {
+		return 0
+	}
+	return int64(cpuSeconds / secs * 1000)
 }

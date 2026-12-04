@@ -12,7 +12,7 @@ reserved_cores = "0-1"           # never pinned to jobs
 default_job_mem = "2GiB"         # cost of jobs no rule matches, until they have run 3 times (then learned)
 cpu_budget = 0                   # logical CPUs jobs share; 0 = all outside reserved_cores, -1 = unchecked
 cpu_overcommit = 1.0             # jobs may reserve up to this many times cpu_budget (1-4); memory is never overcommitted
-default_job_cpus = 2             # CPU cost of jobs whose rule sets none
+default_job_cpus = 2             # CPU cost of jobs whose rule sets none, until they have run 3 times (then learned)
 light_threshold = "1GiB"         # jobs at or below may overtake held jobs, if they leave its CPU free
 lanes = 4                        # scale sets per repo/org and OS
 admission_timeout = "40m"
@@ -180,6 +180,8 @@ A `[[macos.host]]` runs macOS jobs in a tart VM on another Mac, one at a time. W
 | Jobs held for CPU while the host is mostly idle | Raise `cpu_overcommit` (e.g. 1.5): CPU reservations are worst cases and jobs rarely peak together. A busy host slows down instead of refusing jobs; memory stays strict |
 
 A job with no rule setting `mem` learns its cost: after 3 runs (cancelled runs aren't counted) it reserves the p90 of its last 20 peaks plus 15%, at least 256 MiB, instead of `default_job_mem`. A job that only waits drops to the floor; one that peaks far above the default stops being under-reserved. A rule's `mem` always wins, so drop a hand-set rule to let a job learn. `runner-warden logs` shows each job's `peak_mem` and `cost` when it finishes.
+
+CPU is learned the same way for jobs on this host whose rule sets no `cpus`: the monitor samples each runner's CPU every 15 seconds, and after 3 runs a job reserves the p90 of its busiest 15-second stretches plus 15%, at least 0.25 CPU and at most `cpu_budget`, instead of `default_job_cpus`. A guards job that mostly waits stops holding 2 CPUs, so the default `cpu_budget` (every CPU outside `reserved_cores`) fits as many jobs as the host can really run, and `cpu_overcommit` is rarely needed. Jobs on other machines reserve nothing here and learn nothing. The finish log shows `peak_cpu` in millicpus.
 
 The slice's `MemoryMax` is the backstop: a job that exceeds its estimate is OOM-killed (reported in `status` and logs) instead of the host freezing.
 

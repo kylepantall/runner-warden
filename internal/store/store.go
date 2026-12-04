@@ -44,6 +44,7 @@ var migrations = []string{
 	`ALTER TABLE runners ADD COLUMN job_id TEXT NOT NULL DEFAULT '';
 	 ALTER TABLE runners ADD COLUMN job_workflow_ref TEXT NOT NULL DEFAULT '';
 	 ALTER TABLE runners ADD COLUMN job_event TEXT NOT NULL DEFAULT '';`,
+	`ALTER TABLE jobs ADD COLUMN peak_cpu INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // SchemaVersion is the newest schema this build writes.
@@ -298,6 +299,7 @@ type JobRecord struct {
 	Owner, Repo, Workflow, Job string
 	Cost                       int64
 	PeakMem                    int64
+	PeakCPU                    int64 // millicpus
 	Duration                   time.Duration
 	Result                     string
 	Finished                   time.Time
@@ -305,8 +307,8 @@ type JobRecord struct {
 
 // AddJob appends a finished job.
 func (s *Store) AddJob(j JobRecord) error {
-	_, err := s.db.Exec(`INSERT INTO jobs(owner,repo,workflow,job,cost,peak_mem,duration_ms,result,finished) VALUES(?,?,?,?,?,?,?,?,?)`,
-		j.Owner, j.Repo, j.Workflow, j.Job, j.Cost, j.PeakMem, j.Duration.Milliseconds(), j.Result, j.Finished.UnixNano())
+	_, err := s.db.Exec(`INSERT INTO jobs(owner,repo,workflow,job,cost,peak_mem,peak_cpu,duration_ms,result,finished) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		j.Owner, j.Repo, j.Workflow, j.Job, j.Cost, j.PeakMem, j.PeakCPU, j.Duration.Milliseconds(), j.Result, j.Finished.UnixNano())
 	return err
 }
 
@@ -336,7 +338,16 @@ func (s *Store) RecentJobs(owner, repo, workflow, job string, limit int) ([]JobR
 // JobPeaks calls fn for every finished job with a measured peak, newest
 // first, for cost learning.
 func (s *Store) JobPeaks(fn func(owner, repo, workflow, job string, peak int64)) error {
-	rows, err := s.db.Query(`SELECT owner,repo,workflow,job,peak_mem FROM jobs WHERE peak_mem > 0 ORDER BY finished DESC, id DESC`)
+	return s.peaks("peak_mem", fn)
+}
+
+// JobCPUPeaks is JobPeaks for peak CPU (millicpus).
+func (s *Store) JobCPUPeaks(fn func(owner, repo, workflow, job string, peak int64)) error {
+	return s.peaks("peak_cpu", fn)
+}
+
+func (s *Store) peaks(col string, fn func(owner, repo, workflow, job string, peak int64)) error {
+	rows, err := s.db.Query(`SELECT owner,repo,workflow,job,` + col + ` FROM jobs WHERE ` + col + ` > 0 ORDER BY finished DESC, id DESC`) //nolint:gosec // col is one of two constants
 	if err != nil {
 		return err
 	}
