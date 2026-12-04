@@ -138,12 +138,21 @@ func (l *Ledger) cpuUsed() int64 {
 // Force. It is meaningless while the budget is 0.
 func (l *Ledger) FreeCPU() int64 { return l.cpuBudget - l.cpuUsed() }
 
+// CPUChecked reports whether the ledger budgets shared CPU at all.
+func (l *Ledger) CPUChecked() bool { return l.cpuBudget > 0 }
+
+// CPUNeed is the CPU (millicpus) a request for cpu shared millicpus and
+// pinned more cores takes from the budget now.
+func (l *Ledger) CPUNeed(cpu int64, pinned int) int64 {
+	return cpu + l.pinnedThreads(pinned)*1000
+}
+
 // cpuFits reports whether cpu more millicpus and pinned more cores fit now.
 func (l *Ledger) cpuFits(cpu int64, pinned int) bool {
 	if l.cpuBudget <= 0 || cpu <= 0 && pinned <= 0 {
 		return true
 	}
-	return cpu+l.pinnedThreads(pinned)*1000 <= l.FreeCPU()
+	return l.CPUNeed(cpu, pinned) <= l.FreeCPU()
 }
 
 // pinnedThreads is how many logical cpus pinning n more free cores takes.

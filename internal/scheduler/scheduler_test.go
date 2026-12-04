@@ -734,6 +734,34 @@ func TestCPUBudgetHoldsJobsThatDoNotFit(t *testing.T) {
 	}
 }
 
+func TestLightJobsDoNotStarveCPUBoundOldest(t *testing.T) {
+	h := newHarness(t, func(o *Options) {
+		o.CPUBudget, o.DefaultJobCPU, o.ReserveAfter = 6000, 2000, 5*time.Minute
+		o.Costs = []admission.Rule{{Match: "*/*/*/big", Mem: 2 * gib, CPU: 4000}}
+	})
+	l1, l2, l3, l4 := lane("a", 1), lane("a", 2), lane("a", 3), lane("a", 4)
+	a := h.assign(l1, h.job("a", "light"))
+	ra := h.begin(l1, a)
+	b := h.assign(l2, h.job("a", "light"))
+	h.begin(l2, b)
+	big := h.assign(l3, h.job("a", "big"))
+	if _, ok := h.startsFor(big.JobID); ok {
+		t.Fatal("big started with 2 cpus free")
+	}
+	h.tick(6 * time.Minute)
+	late := h.assign(l4, h.job("a", "light"))
+	if _, ok := h.startsFor(late.JobID); ok {
+		t.Fatal("light job took the CPU the overdue oldest is waiting for")
+	}
+	h.done(l1, a, ra, "succeeded")
+	if _, ok := h.startsFor(big.JobID); !ok {
+		t.Fatal("oldest not started once its CPU freed")
+	}
+	if _, ok := h.startsFor(late.JobID); ok {
+		t.Fatal("late light started with no CPU left")
+	}
+}
+
 func TestRemoteWindowsJobTakesNoCPU(t *testing.T) {
 	win := LaneKey{core.ScaleSetKey{Target: core.Target{Owner: "a"}, OS: core.Windows}, 1}
 	win2 := LaneKey{win.ScaleSetKey, 2}

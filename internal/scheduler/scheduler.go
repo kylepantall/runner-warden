@@ -1136,7 +1136,10 @@ type cand struct {
 }
 
 func (s *Scheduler) waiter(r *jobRec) admission.Waiter {
-	return admission.Waiter{ID: r.id, Group: r.lane.Target.String(), Cost: r.cost, Since: r.age, Seq: r.seq}
+	return admission.Waiter{
+		ID: r.id, Group: r.lane.Target.String(), Cost: r.cost, CPU: s.led.CPUNeed(r.cpu, r.pinned),
+		Since: r.age, Seq: r.seq,
+	}
 }
 
 func (s *Scheduler) weight(group string) int {
@@ -1216,7 +1219,10 @@ func (s *Scheduler) granted() map[string]int64 {
 }
 
 func (s *Scheduler) policy() admission.Policy {
-	return admission.Policy{ReserveAfter: s.o.ReserveAfter, LightThreshold: s.o.LightThreshold}
+	return admission.Policy{
+		ReserveAfter: s.o.ReserveAfter, LightThreshold: s.o.LightThreshold,
+		FreeCPU: s.led.FreeCPU(), CPUChecked: s.led.CPUChecked(),
+	}
 }
 
 // settle runs after every state change.

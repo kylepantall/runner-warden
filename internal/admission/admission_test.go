@@ -245,6 +245,17 @@ func TestPolicyAndOrdering(t *testing.T) {
 			t.Fatalf("%s: %v", tc.name, got)
 		}
 	}
+	cpu := Policy{ReserveAfter: 5 * time.Minute, LightThreshold: 1, CPUChecked: true}
+	old.CPU, light.CPU = 4000, 2000
+	for _, tc := range []struct {
+		free int64
+		want bool
+	}{{6000, false}, {5000, true}, {2000, true}} {
+		cpu.FreeCPU = tc.free
+		if got := cpu.Blocks(old, light, now); got != tc.want {
+			t.Fatalf("light with %d free: blocked=%v", tc.free, got)
+		}
+	}
 	if Oldest(nil) != -1 || Oldest([]Waiter{heavy, old, light}) != 1 {
 		t.Fatal("oldest")
 	}
