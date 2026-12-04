@@ -393,14 +393,25 @@ func setJob(r *jobRec, j core.Job) {
 
 // applyRule sets the job's cost, CPU, pinned cores, devices and image from
 // the first matching [[cost]] rule, or the defaults. Memory comes from the
-// rule, else from the job's learned peaks, else the default. A job with
+// rule, else from the job's learned peaks, else the default; so does shared
+// CPU. A job with
 // pinned cores runs on those and takes no shared CPU.
 func (s *Scheduler) applyRule(r *jobRec) {
 	j := r.job
 	r.cost, r.cpu, r.pinned, r.devices, r.image, r.local, r.machine = s.o.DefaultJobMem, s.o.DefaultJobCPU, 0, nil, "", false, ""
+	wf := admission.WorkflowFile(j.WorkflowRef)
 	if s.o.LearnedMem != nil && j.Name != "" {
-		if mem, ok := s.o.LearnedMem(j.Owner, j.Repo, admission.WorkflowFile(j.WorkflowRef), j.Name); ok && mem > 0 {
+		if mem, ok := s.o.LearnedMem(j.Owner, j.Repo, wf, j.Name); ok && mem > 0 {
 			r.cost = mem
+		}
+	}
+	if s.o.LearnedCPU != nil && j.Name != "" {
+		if cpu, ok := s.o.LearnedCPU(j.Owner, j.Repo, wf, j.Name); ok && cpu > 0 {
+			// A job that once used the whole host must still fit the budget.
+			if s.o.CPUBudget > 0 {
+				cpu = min(cpu, s.o.CPUBudget)
+			}
+			r.cpu = cpu
 		}
 	}
 	if rule, ok := admission.MatchRule(s.o.Costs, j.Owner, j.Repo, j.WorkflowRef, j.Name); ok {

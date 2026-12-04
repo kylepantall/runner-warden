@@ -109,7 +109,9 @@ type runnerRec struct {
 	vm       string
 	cache    string // automatic-cache scope ("" for none), on vm's machine
 	peak     int64  // highest memory seen, for cost learning
+	peakCPU  int64  // highest CPU rate seen between samples (millicpus)
 	lastCPU  float64
+	lastAt   time.Time // when lastCPU was sampled
 	lastLog  int64
 	lastIO   int64
 	activeAt time.Time
@@ -182,6 +184,11 @@ func New(o Options) (*Daemon, error) {
 	}); err != nil {
 		o.Log.Warn("job history unavailable; costs start unlearned", "error", err.Error())
 	}
+	if err := st.JobCPUPeaks(func(owner, repo, workflow, job string, peak int64) {
+		d.learned.OlderCPU(learn.Key(owner, repo, workflow, job), peak)
+	}); err != nil {
+		o.Log.Warn("job CPU history unavailable; CPU costs start unlearned", "error", err.Error())
+	}
 	d.backends, d.win, err = o.MakeBackends(meta.HostID)
 	if err != nil {
 		_ = st.Close()
@@ -208,6 +215,9 @@ func New(o Options) (*Daemon, error) {
 	so.Observer = d
 	so.LearnedMem = func(owner, repo, workflow, job string) (int64, bool) {
 		return d.learned.Mem(learn.Key(owner, repo, workflow, job))
+	}
+	so.LearnedCPU = func(owner, repo, workflow, job string) (int64, bool) {
+		return d.learned.CPU(learn.Key(owner, repo, workflow, job))
 	}
 	if d.win != nil {
 		so.VMs = d.win
@@ -621,19 +631,22 @@ func (d *Daemon) JobFinished(r scheduler.JobResult) {
 		dur = r.Finished.Sub(r.Started)
 	}
 	peak := d.runnerPeak(r.Runner)
+	peakCPU := d.runnerPeakCPU(r.Runner)
 	workflow := admission.WorkflowFile(r.Job.WorkflowRef)
 	if err := d.store.AddJob(store.JobRecord{
 		Owner: r.Job.Owner, Repo: r.Job.Repo, Workflow: workflow, Job: r.Job.Name,
-		Cost: r.Cost, PeakMem: peak, Duration: dur, Result: r.Result, Finished: r.Finished,
+		Cost: r.Cost, PeakMem: peak, PeakCPU: peakCPU, Duration: dur, Result: r.Result, Finished: r.Finished,
 	}); err != nil {
 		d.log.Warn("record job failed", "error", err.Error())
 	}
 	// A cancelled run may have stopped before its heavy part, so it would
 	// teach too low a cost.
 	if r.Result != "canceled" {
-		d.learned.Add(learn.Key(r.Job.Owner, r.Job.Repo, workflow, r.Job.Name), peak)
+		key := learn.Key(r.Job.Owner, r.Job.Repo, workflow, r.Job.Name)
+		d.learned.Add(key, peak)
+		d.learned.AddCPU(key, peakCPU)
 	}
-	d.log.Info("job finished", "owner", r.Job.Owner, "repo", r.Job.Repo, "job", r.Job.Name, "run_id", r.Job.RunID, "result", r.Result, "runner", r.Runner, "duration", dur.String(), "peak_mem", peak, "cost", r.Cost)
+	d.log.Info("job finished", "owner", r.Job.Owner, "repo", r.Job.Repo, "job", r.Job.Name, "run_id", r.Job.RunID, "result", r.Result, "runner", r.Runner, "duration", dur.String(), "peak_mem", peak, "peak_cpu", peakCPU, "cost", r.Cost)
 }
 
 // runnerPeak is the highest memory a runner used: what the monitor saw, or a
@@ -659,6 +672,19 @@ func (d *Daemon) runnerPeak(name string) int64 {
 		}
 	}
 	return peak
+}
+
+// runnerPeakCPU is the highest CPU (millicpus) a runner on this host used
+// between two samples; 0 when unknown or remote, where only whole-machine
+// readings exist and nothing is reserved here.
+func (d *Daemon) runnerPeakCPU(name string) int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	rr := d.runners[name]
+	if rr == nil || rr.vm != "" || rr.lane.OS != core.Linux {
+		return 0
+	}
+	return rr.peakCPU
 }
 
 // restore adopts runners that survived a restart and removes the rest. Any

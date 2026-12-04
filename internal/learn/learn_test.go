@@ -62,3 +62,23 @@ func TestKeyLowercasesOwnerAndRepo(t *testing.T) {
 		t.Fatal(Key("Me", "Tool", "CI.yml", "Build"))
 	}
 }
+
+func TestCPUIsLearnedApartFromMemory(t *testing.T) {
+	c := New()
+	for _, p := range []int64{100, 3000, 1000} {
+		c.AddCPU("k", p)
+	}
+	c.Add("k", 1<<30)
+	if v, ok := c.CPU("k"); !ok || v != 3450 {
+		t.Fatalf("cpu=%d ok=%v", v, ok)
+	}
+	if _, ok := c.Mem("k"); ok {
+		t.Fatal("one memory peak must not count as three")
+	}
+	c.OlderCPU("idle", 10)
+	c.OlderCPU("idle", 20)
+	c.OlderCPU("idle", 30)
+	if v, ok := c.CPU("idle"); !ok || v != CPUFloor {
+		t.Fatalf("floor: %d %v", v, ok)
+	}
+}
