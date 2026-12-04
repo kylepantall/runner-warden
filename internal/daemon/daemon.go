@@ -127,6 +127,7 @@ type runnerRec struct {
 	repo     string
 	killed   bool
 	goneAt   time.Time // when the runner died or was stopped by us
+	notAlive int       // consecutive "not alive" samples before it took a job
 }
 
 // Options are the inputs main provides.

@@ -231,6 +231,7 @@ func (p *Pool) Stats(ctx context.Context, h core.Handle) (core.Usage, error) {
 		var g guestStats
 		if g, err = parseGuestStats(out); err == nil {
 			u.Alive = g.Alive()
+			u.Detail = fmt.Sprintf("task=%s procs=%d", g.State, g.Procs)
 			u.LogBytes = g.Log + g.Diag
 			if v.IsRemote() {
 				// Whole-machine counters: CPU seconds of live processes and
