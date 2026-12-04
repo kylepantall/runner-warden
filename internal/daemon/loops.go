@@ -115,6 +115,7 @@ func (d *Daemon) check(ctx context.Context, rr *runnerRec) {
 		return
 	}
 	d.mu.Lock()
+	rr.peak = max(rr.peak, u.MemPeak)
 	if u.CPUSeconds-rr.lastCPU > 0.15*monitorEvery.Seconds() || u.LogBytes != rr.lastLog || u.IOBytes != rr.lastIO {
 		rr.activeAt = now
 	}

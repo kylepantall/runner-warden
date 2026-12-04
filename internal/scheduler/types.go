@@ -99,6 +99,9 @@ type Options struct {
 	Costs            []admission.Rule
 
 	DefaultJobMem int64 // default 2GiB
+	// LearnedMem optionally returns a learned memory cost for a job no rule
+	// sizes (owner, repo, workflow file, job name). It must not block.
+	LearnedMem func(owner, repo, workflow, job string) (int64, bool)
 	// CPUBudget is the shared CPU jobs may reserve (millicpus); 0 = unchecked.
 	// DefaultJobCPU is a job's CPU when no rule sets one (millicpus).
 	CPUBudget      int64

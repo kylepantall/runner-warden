@@ -133,6 +133,15 @@ func TestJobHistory(t *testing.T) {
 	if err != nil || len(got) != 3 || got[0].Cost != 4 || got[0].Duration != 4*time.Second {
 		t.Fatalf("%+v %v", got, err)
 	}
+	var peaks []int64
+	if err := s.JobPeaks(func(owner, repo, workflow, job string, peak int64) {
+		if owner != "o" || repo != "r" || workflow != "ci.yml" || job != "b" {
+			t.Fatalf("peak for %s/%s/%s/%s", owner, repo, workflow, job)
+		}
+		peaks = append(peaks, peak)
+	}); err != nil || len(peaks) != 4 || peaks[0] != 40 || peaks[3] != 10 { // newest first, unmeasured left out
+		t.Fatalf("%v %v", peaks, err)
+	}
 	n, err := s.PruneJobs(base.Add(2 * time.Minute))
 	if err != nil || n != 3 { // i=0,1 and "other"
 		t.Fatalf("pruned=%d %v", n, err)

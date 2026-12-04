@@ -9,7 +9,7 @@ prefix = "my-ci"                 # required, no default
 memory_budget = "22GiB"          # hard cap for all jobs (slice MemoryMax)
 swap_max = "2GiB"
 reserved_cores = "0-1"           # never pinned to jobs
-default_job_mem = "2GiB"         # cost of jobs no rule matches
+default_job_mem = "2GiB"         # cost of jobs no rule matches, until they have run 3 times (then learned)
 cpu_budget = 0                   # logical CPUs jobs share; 0 = all outside reserved_cores, -1 = unchecked
 default_job_cpus = 2             # CPU cost of jobs whose rule sets none
 light_threshold = "1GiB"         # jobs at or below may overtake held jobs
@@ -176,6 +176,8 @@ A `[[macos.host]]` runs macOS jobs in a tart VM on another Mac, one at a time. W
 | Timing-sensitive tests | `pinned_cores = N` on their rule |
 | A job must run on one machine (a device attached to it, its toolchain, testing it) | `machine = "<name>"` on its rule. It waits for that machine instead of running elsewhere; `"local"` means this host |
 | Small, fast jobs | Leave them at or below `light_threshold` so they overtake held heavy jobs |
+
+A job with no rule setting `mem` learns its cost: after 3 runs (cancelled runs aren't counted) it reserves the p90 of its last 20 peaks plus 15%, at least 256 MiB, instead of `default_job_mem`. A job that only waits drops to the floor; one that peaks far above the default stops being under-reserved. A rule's `mem` always wins, so drop a hand-set rule to let a job learn. `runner-warden logs` shows each job's `peak_mem` and `cost` when it finishes.
 
 The slice's `MemoryMax` is the backstop: a job that exceeds its estimate is OOM-killed (reported in `status` and logs) instead of the host freezing.
 
