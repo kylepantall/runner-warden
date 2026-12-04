@@ -121,12 +121,12 @@ func TestPruneScriptClearsCachesOnlyWhenLow(t *testing.T) {
 		dd := filepath.Join(home, "Library/Developer/Xcode/DerivedData/App-abc")
 		tool := filepath.Join(home, "rw/main/_tool/node")
 		for _, d := range []string{dd, tool} {
-			if err := os.MkdirAll(d, 0o755); err != nil {
+			if err := os.MkdirAll(d, 0o750); err != nil {
 				t.Fatal(err)
 			}
 		}
 		df := "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available'\necho \"/dev/disk2s5 1 1 " + c.availKB + "\"\n"
-		if err := os.WriteFile(filepath.Join(bin, "df"), []byte(df), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(bin, "df"), []byte(df), 0o700); err != nil { //nolint:gosec // the fake df must be executable
 			t.Fatal(err)
 		}
 		cmd := exec.Command("/bin/sh", "-c", "set -u\n"+strings.Replace(pruneScript, "PRUNE_KB", strconv.Itoa(pruneBelowKB), 1))
