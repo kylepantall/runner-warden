@@ -85,6 +85,7 @@ type Waiter struct {
 	ID    string
 	Group string // fairness group (target)
 	Cost  int64
+	CPU   int64     // shared millicpus it needs, pinned cores' threads included
 	Since time.Time // age: first time the job was seen
 	Seq   int       // arrival order tiebreak
 }
@@ -108,18 +109,27 @@ func older(a, b Waiter) bool {
 }
 
 // Policy is the anti-starvation rule: once the oldest waiter is older than
-// ReserveAfter, only light jobs (Cost <= LightThreshold) may overtake it.
+// ReserveAfter, only light jobs (Cost <= LightThreshold) may overtake it, and
+// only while they leave it the CPU it needs.
 type Policy struct {
 	ReserveAfter   time.Duration
 	LightThreshold int64
+	// FreeCPU is the shared CPU free now (millicpus); 0 with CPUChecked
+	// false leaves CPU out of the rule.
+	FreeCPU    int64
+	CPUChecked bool
 }
 
 // Blocks reports whether cand must wait so that oldest can be admitted.
 func (p Policy) Blocks(oldest, cand Waiter, now time.Time) bool {
-	if oldest.ID == cand.ID {
+	if oldest.ID == cand.ID || now.Sub(oldest.Since) <= p.ReserveAfter {
 		return false
 	}
-	return now.Sub(oldest.Since) > p.ReserveAfter && cand.Cost > p.LightThreshold
+	if cand.Cost > p.LightThreshold {
+		return true
+	}
+	// Light jobs that keep taking freed CPU would starve a CPU-bound oldest.
+	return p.CPUChecked && p.FreeCPU-cand.CPU < oldest.CPU
 }
 
 // SortFair orders waiters for granting: lowest granted/weight first, then
