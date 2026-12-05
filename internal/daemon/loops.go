@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/kylepantall/runner-warden/internal/autocache"
@@ -107,6 +108,10 @@ func (d *Daemon) check(ctx context.Context, rr *runnerRec) {
 		return
 	}
 	now := time.Now()
+	d.mu.Lock()
+	rr.usage = u
+	rr.usage.SampledAt = now
+	d.mu.Unlock()
 	if !u.Alive {
 		d.mu.Lock()
 		waiting := rr.jobAt.IsZero()
@@ -630,6 +635,13 @@ func (d *Daemon) handlers() hookapi.Handlers {
 	}
 }
 
+// statusStatsTimeout bounds sampling a runner the monitor has not sampled yet.
+const statusStatsTimeout = 5 * time.Second
+
+func (s *RunnerStatus) setUsage(u core.Usage) {
+	s.Mem, s.MemPeak, s.OOM, s.Alive = u.MemCurrent, u.MemPeak, u.OOMKills, u.Alive
+}
+
 func (d *Daemon) status(ctx context.Context) StatusReport {
 	rep := StatusReport{Instance: d.cfg.Instance, Prefix: d.cfg.Prefix, HostID: d.hostID, Scheduler: d.sched.Snapshot()}
 	rep.Hostname, _ = os.Hostname()
@@ -642,15 +654,34 @@ func (d *Daemon) status(ctx context.Context) StatusReport {
 	rep.AutoCaches = append(rep.AutoCaches, d.caches...)
 	rep.AutoCacheMax = int64(d.cfg.AutoCache.MaxSize)
 	d.mu.Unlock()
-	for _, rr := range rs {
-		s := RunnerStatus{Name: rr.name, Target: rr.lane.Target.String(), OS: string(rr.lane.OS), Lane: rr.lane.Lane, VM: rr.vm, Started: rr.started, RunID: rr.runID}
-		if b := d.backends[rr.lane.OS]; b != nil {
-			if u, err := b.Stats(ctx, rr.handle); err == nil {
-				s.Mem, s.MemPeak, s.OOM, s.Alive = u.MemCurrent, u.MemPeak, u.OOMKills, u.Alive
-			}
-		}
-		rep.Runners = append(rep.Runners, s)
+	if len(rs) > 0 {
+		rep.Runners = make([]RunnerStatus, len(rs))
 	}
+	var wg sync.WaitGroup
+	for i, rr := range rs {
+		rep.Runners[i] = RunnerStatus{Name: rr.name, Target: rr.lane.Target.String(), OS: string(rr.lane.OS), Lane: rr.lane.Lane, VM: rr.vm, Started: rr.started, RunID: rr.runID}
+		// The monitor samples every runner every monitorEvery; reuse that
+		// sample. Sampling here (a PowerShell-over-SSH call per Windows
+		// runner) made status, and so `check`, time out.
+		if u := rr.usage; !u.SampledAt.IsZero() {
+			rep.Runners[i].setUsage(u)
+			continue
+		}
+		b := d.backends[rr.lane.OS]
+		if b == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(i int, h core.Handle) {
+			defer wg.Done()
+			sctx, cancel := context.WithTimeout(ctx, statusStatsTimeout)
+			defer cancel()
+			if u, err := b.Stats(sctx, h); err == nil {
+				rep.Runners[i].setUsage(u)
+			}
+		}(i, rr.handle)
+	}
+	wg.Wait()
 	if lh, ok := d.backends[core.Linux].(linuxHosts); ok {
 		rep.LinuxHosts = lh.HostsUp()
 		for _, h := range d.cfg.Linux.Hosts {
