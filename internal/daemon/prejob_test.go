@@ -42,3 +42,24 @@ func TestRunnerWaitingForJobNeedsTwoDeadSamples(t *testing.T) {
 		t.Fatal("a runner with a job is reaped at the first bad sample")
 	}
 }
+
+// status serves the monitor's last sample instead of sampling again, and
+// samples a runner the monitor has not reached yet.
+func TestStatusUsesMonitorSample(t *testing.T) {
+	b := &fakeBackend{alive: false}
+	d := testDaemon(t, b, &fakeAPI{})
+	lane := scheduler.LaneKey{ScaleSetKey: core.ScaleSetKey{OS: core.Linux}, Lane: 1}
+	d.runners[rGood] = &runnerRec{name: rGood, lane: lane, started: time.Now(),
+		usage: core.Usage{Alive: true, MemCurrent: 42, SampledAt: time.Now()}}
+	d.runners[rGood2] = &runnerRec{name: rGood2, lane: lane, started: time.Now()}
+	got := map[string]RunnerStatus{}
+	for _, r := range d.status(context.Background()).Runners {
+		got[r.Name] = r
+	}
+	if r := got[rGood]; !r.Alive || r.Mem != 42 {
+		t.Fatalf("sampled runner must use the monitor's sample: %+v", r)
+	}
+	if r, ok := got[rGood2]; !ok || r.Alive {
+		t.Fatalf("unsampled runner must be sampled now: %+v", r)
+	}
+}
